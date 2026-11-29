@@ -1,0 +1,69 @@
+id: 9a14b6c2-8e30-4d7f-a1c5-6b9e2f4d0c83
+name: Lab - Suspicious sign-in / geographically improbable travel
+description: |
+  Detects two successful Entra ID sign-ins for the same user from different countries within two hours, which may indicate impossible travel or a compromised cloud account (T1078, T1078.004). Review VPN, travel and device context before treating the alert as a true positive.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+queryFrequency: 1h
+queryPeriod: 2d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1078
+  - T1078.004
+query: |
+  SigninLogs
+  | where ResultType == 0
+  | where isnotempty(UserPrincipalName)
+  | extend Country = tostring(LocationDetails.countryOrRegion),
+           City = tostring(LocationDetails.city)
+  | where isnotempty(Country)
+  | project TimeGenerated, UserPrincipalName, UserId, IPAddress, Country, City, AppDisplayName, ClientAppUsed
+  | sort by UserPrincipalName asc, TimeGenerated asc
+  | serialize
+  | extend PreviousUser = prev(UserPrincipalName),
+           PreviousTime = prev(TimeGenerated),
+           PreviousCountry = prev(Country),
+           PreviousIP = prev(IPAddress)
+  | where UserPrincipalName == PreviousUser
+      and Country != PreviousCountry
+      and isnotempty(PreviousCountry)
+  | extend HoursBetween = datetime_diff("hour", TimeGenerated, PreviousTime)
+  | where HoursBetween >= 0 and HoursBetween < 2
+  | extend Name = tostring(split(UserPrincipalName, "@")[0]),
+           UPNSuffix = tostring(split(UserPrincipalName, "@")[1])
+  | project TimeGenerated, UserPrincipalName, Name, UPNSuffix, UserId, IPAddress, Country, City,
+            AppDisplayName, ClientAppUsed, PreviousTime, PreviousCountry, PreviousIP, HoursBetween
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: Name
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: UserId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+version: 1.0.0
+kind: Scheduled

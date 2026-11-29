@@ -1,0 +1,381 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Microsoft Sentinel scheduled analytics rules for the SOC triage lab."
+  },
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace that has Microsoft Sentinel enabled."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-12-01-preview",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '7c3e1a92-4b6d-4f11-9e8a-2d5c0a1b3f70')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "Lab - Brute force against Windows logon or SSH",
+        "description": "Detects eight or more authentication failures from the same source IP against a single host within the query period, from Windows Security Event ID 4625 (RDP and other logon types) or Linux sshd syslog. Mapped to T1110.001 and, for RDP, T1021.001.",
+        "severity": "Medium",
+        "enabled": true,
+        "query": "let threshold = 8;\nlet windowsFailures =\n    SecurityEvent\n    | where EventID == 4625\n    | extend SourceIP = iff(isempty(IpAddress), \"unknown\", IpAddress)\n    | project TimeGenerated, Computer, Account = TargetUserName, SourceIP, Protocol = \"WindowsLogon\";\nlet linuxFailures =\n    Syslog\n    | where ProcessName == \"sshd\" or Facility in (\"auth\", \"authpriv\")\n    | where SyslogMessage has \"Failed password\"\n        or SyslogMessage has \"Invalid user\"\n        or SyslogMessage has \"authentication failure\"\n        or SyslogMessage has \"Failed publickey\"\n    | extend SourceIP = extract(@\"from ([0-9a-fA-F:.]+)\", 1, SyslogMessage)\n    | extend SourceIP = iff(isempty(SourceIP), \"unknown\", SourceIP)\n    | extend Account = extract(@\"(?:Failed password for(?: invalid user)?|Invalid user|for user) (\\S+)\", 1, SyslogMessage)\n    | project TimeGenerated, Computer, Account, SourceIP, Protocol = \"SSH\";\nunion isfuzzy=true windowsFailures, linuxFailures\n| summarize FailureCount = count(),\n            Accounts = make_set(Account, 20),\n            Protocols = make_set(Protocol, 5),\n            StartTime = min(TimeGenerated),\n            EndTime = max(TimeGenerated)\n            by Computer, SourceIP\n| where FailureCount >= threshold\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "CredentialAccess",
+          "LateralMovement"
+        ],
+        "techniques": [
+          "T1110",
+          "T1021"
+        ],
+        "subTechniques": [
+          "T1110.001",
+          "T1021.001"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "Computer"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SourceIP"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT5H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-12-01-preview",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '2f8d0e47-1c59-4a6b-b3d1-5e7a9c0f2b14')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "Lab - Encoded PowerShell command line",
+        "description": "Detects Sysmon process-creation events (Event ID 1) where PowerShell is launched with an EncodedCommand-style switch or FromBase64String, mapped to T1059.001. Sysmon Operational is collected into the WindowsEvent table by Azure Monitor Agent and a DCR.",
+        "severity": "High",
+        "enabled": true,
+        "query": "WindowsEvent\n| where Channel == \"Microsoft-Windows-Sysmon/Operational\"\n| where EventID == 1\n| extend Image = tostring(EventData.Image),\n         CommandLine = tostring(EventData.CommandLine),\n         UserName = tostring(EventData.User),\n         ParentImage = tostring(EventData.ParentImage),\n         Hashes = tostring(EventData.Hashes),\n         ProcessId = tostring(EventData.ProcessId)\n| where Image has_any (\"powershell.exe\", \"pwsh.exe\")\n    or CommandLine has_any (\"powershell.exe\", \"pwsh.exe\", \"powershell \", \"pwsh \")\n| where CommandLine matches regex @\"(?i)(?:^|[\\s/])-(?:e|en|enc|enco|encodedcommand)\\b\"\n    or CommandLine has \"FromBase64String\"\n| project TimeGenerated, Computer, UserName, Image, CommandLine, ParentImage, Hashes, ProcessId\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Execution",
+          "DefenseEvasion"
+        ],
+        "techniques": [
+          "T1059",
+          "T1027"
+        ],
+        "subTechniques": [
+          "T1059.001"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "Computer"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "FullName",
+                "columnName": "UserName"
+              }
+            ]
+          },
+          {
+            "entityType": "Process",
+            "fieldMappings": [
+              {
+                "identifier": "CommandLine",
+                "columnName": "CommandLine"
+              },
+              {
+                "identifier": "ProcessId",
+                "columnName": "ProcessId"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT5H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-12-01-preview",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '6d2a9f10-5c48-4b7e-9d13-0e8f7a4c1b25')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "Lab - Phishing or malicious URL click",
+        "description": "Detects URL clicks recorded in UrlClickEvents (Microsoft Defender for Office 365 / Defender XDR tables in Sentinel) that carry a Phish or Malware threat type or were blocked. Mapped to T1566.002 and T1204.001. Enable this rule only after the Defender XDR connector is sending UrlClickEvents.",
+        "severity": "High",
+        "enabled": true,
+        "query": "UrlClickEvents\n| where ThreatTypes has_any (\"Phish\", \"Malware\")\n    or ActionType in (\"ClickBlocked\", \"UrlError\")\n| extend Name = tostring(split(AccountUpn, \"@\")[0]),\n         UPNSuffix = tostring(split(AccountUpn, \"@\")[1])\n| project TimeGenerated, AccountUpn, Name, UPNSuffix, Url, ActionType, ThreatTypes,\n          NetworkMessageId, IPAddress, Workload\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "InitialAccess",
+          "Execution"
+        ],
+        "techniques": [
+          "T1566",
+          "T1204"
+        ],
+        "subTechniques": [
+          "T1566.002",
+          "T1204.001"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "Name"
+              },
+              {
+                "identifier": "UPNSuffix",
+                "columnName": "UPNSuffix"
+              }
+            ]
+          },
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "Url"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT5H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-12-01-preview",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '4b6c8e1a-3d20-49f5-a7e2-8c1d0b5f6a39')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "Lab - Registry Run key persistence",
+        "description": "Detects Sysmon registry value-set events (Event ID 13) that write to CurrentVersion\\\\Run or CurrentVersion\\\\RunOnce, mapped to T1547.001. Sysmon Operational is collected into the WindowsEvent table by Azure Monitor Agent and a DCR.",
+        "severity": "High",
+        "enabled": true,
+        "query": "WindowsEvent\n| where Channel == \"Microsoft-Windows-Sysmon/Operational\"\n| where EventID == 13\n| extend TargetObject = tostring(EventData.TargetObject),\n         Details = tostring(EventData.Details),\n         Image = tostring(EventData.Image),\n         UserName = tostring(EventData.User)\n| where TargetObject has @\"\\CurrentVersion\\Run\"\n    or TargetObject has @\"\\CurrentVersion\\RunOnce\"\n| project TimeGenerated, Computer, UserName, Image, TargetObject, Details\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Persistence",
+          "PrivilegeEscalation"
+        ],
+        "techniques": [
+          "T1547"
+        ],
+        "subTechniques": [
+          "T1547.001"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "Computer"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "FullName",
+                "columnName": "UserName"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT5H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-12-01-preview",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '9a14b6c2-8e30-4d7f-a1c5-6b9e2f4d0c83')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "Lab - Suspicious sign-in / geographically improbable travel",
+        "description": "Detects two successful Entra ID sign-ins for the same user from different countries within two hours, which may indicate impossible travel or a compromised cloud account (T1078, T1078.004). Review VPN, travel and device context before treating the alert as a true positive.",
+        "severity": "Medium",
+        "enabled": true,
+        "query": "SigninLogs\n| where ResultType == 0\n| where isnotempty(UserPrincipalName)\n| extend Country = tostring(LocationDetails.countryOrRegion),\n         City = tostring(LocationDetails.city)\n| where isnotempty(Country)\n| project TimeGenerated, UserPrincipalName, UserId, IPAddress, Country, City, AppDisplayName, ClientAppUsed\n| sort by UserPrincipalName asc, TimeGenerated asc\n| serialize\n| extend PreviousUser = prev(UserPrincipalName),\n         PreviousTime = prev(TimeGenerated),\n         PreviousCountry = prev(Country),\n         PreviousIP = prev(IPAddress)\n| where UserPrincipalName == PreviousUser\n    and Country != PreviousCountry\n    and isnotempty(PreviousCountry)\n| extend HoursBetween = datetime_diff(\"hour\", TimeGenerated, PreviousTime)\n| where HoursBetween >= 0 and HoursBetween < 2\n| extend Name = tostring(split(UserPrincipalName, \"@\")[0]),\n         UPNSuffix = tostring(split(UserPrincipalName, \"@\")[1])\n| project TimeGenerated, UserPrincipalName, Name, UPNSuffix, UserId, IPAddress, Country, City,\n          AppDisplayName, ClientAppUsed, PreviousTime, PreviousCountry, PreviousIP, HoursBetween\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "P2D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "InitialAccess",
+          "Persistence"
+        ],
+        "techniques": [
+          "T1078"
+        ],
+        "subTechniques": [
+          "T1078.004"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "Name"
+              },
+              {
+                "identifier": "UPNSuffix",
+                "columnName": "UPNSuffix"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT5H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        }
+      }
+    }
+  ]
+}

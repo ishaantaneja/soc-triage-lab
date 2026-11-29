@@ -1,0 +1,21 @@
+# Secrets
+.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+
+# Local enrichment output
+output/
+
+# Generated Wazuh TLS material (official wazuh-docker single-node)
+config/wazuh_indexer_ssl_certs/
+docker/config/wazuh_indexer_ssl_certs/
+
+# OS
+.DS_Store
+Thumbs.db

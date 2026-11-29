@@ -1,0 +1,58 @@
+// Phishing triage hunts for the SOC triage lab.
+// Paste one block at a time into Microsoft Sentinel.
+// Tables EmailEvents and UrlClickEvents come from the Microsoft Defender XDR
+// connector (Defender for Office 365). They appear only when that connector
+// is licensed and enabled; see sentinel/data-connectors.md.
+// Each block is a standalone query.
+
+// ---------------------------------------------------------------------------
+// 1. Email events with phish or malware threat types
+// Returns: time, sender, recipient, subject, delivery action, threat types.
+// ---------------------------------------------------------------------------
+EmailEvents
+| where TimeGenerated > ago(7d)
+| where ThreatTypes has_any ("Phish", "Malware", "Spam")
+    or DeliveryAction in ("Blocked", "Replaced", "Junked")
+| project TimeGenerated, NetworkMessageId, SenderFromAddress, SenderFromDomain,
+          RecipientEmailAddress, Subject, DeliveryAction, EmailDirection,
+          ThreatTypes, ThreatNames, AttachmentCount, UrlCount, ConfidenceLevel
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 2. URL clicks (T1566.002 / T1204.001)
+// ActionType values commonly include ClickAllowed, ClickBlocked, UrlError.
+// ---------------------------------------------------------------------------
+UrlClickEvents
+| where TimeGenerated > ago(7d)
+| project TimeGenerated, AccountUpn, Url, ActionType, ThreatTypes, NetworkMessageId,
+          IPAddress, Workload
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 3. Clicks joined to the parent message for sender / subject context
+// ---------------------------------------------------------------------------
+UrlClickEvents
+| where TimeGenerated > ago(7d)
+| project ClickTime = TimeGenerated, AccountUpn, Url, ActionType, ClickThreats = ThreatTypes,
+          NetworkMessageId, ClickIP = IPAddress
+| join kind=leftouter (
+    EmailEvents
+    | where TimeGenerated > ago(14d)
+    | project NetworkMessageId, SenderFromAddress, RecipientEmailAddress, Subject,
+              DeliveryAction, EmailThreats = ThreatTypes, EmailTime = TimeGenerated
+    ) on NetworkMessageId
+| project ClickTime, AccountUpn, Url, ActionType, ClickThreats, ClickIP, NetworkMessageId,
+          SenderFromAddress, RecipientEmailAddress, Subject, DeliveryAction, EmailThreats, EmailTime
+| order by ClickTime desc
+
+// ---------------------------------------------------------------------------
+// 4. Delivered mail with attachments or URLs that still needs mailbox review
+//    (user-reported style triage when threat types are empty or late).
+// ---------------------------------------------------------------------------
+EmailEvents
+| where TimeGenerated > ago(7d)
+| where DeliveryAction == "Delivered"
+    and (AttachmentCount > 0 or UrlCount > 0)
+| project TimeGenerated, NetworkMessageId, SenderFromAddress, SenderFromDomain,
+          RecipientEmailAddress, Subject, AttachmentCount, UrlCount, ThreatTypes, ConfidenceLevel
+| order by TimeGenerated desc

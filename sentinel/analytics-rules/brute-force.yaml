@@ -1,0 +1,70 @@
+id: 7c3e1a92-4b6d-4f11-9e8a-2d5c0a1b3f70
+name: Lab - Brute force against Windows logon or SSH
+description: |
+  Detects eight or more authentication failures from the same source IP against a single host within the query period, from Windows Security Event ID 4625 (RDP and other logon types) or Linux sshd syslog. Mapped to T1110.001 and, for RDP, T1021.001.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: Syslog
+    dataTypes:
+      - Syslog
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - LateralMovement
+relevantTechniques:
+  - T1110
+  - T1110.001
+  - T1021.001
+query: |
+  let threshold = 8;
+  let windowsFailures =
+      SecurityEvent
+      | where EventID == 4625
+      | extend SourceIP = iff(isempty(IpAddress), "unknown", IpAddress)
+      | project TimeGenerated, Computer, Account = TargetUserName, SourceIP, Protocol = "WindowsLogon";
+  let linuxFailures =
+      Syslog
+      | where ProcessName == "sshd" or Facility in ("auth", "authpriv")
+      | where SyslogMessage has "Failed password"
+          or SyslogMessage has "Invalid user"
+          or SyslogMessage has "authentication failure"
+          or SyslogMessage has "Failed publickey"
+      | extend SourceIP = extract(@"from ([0-9a-fA-F:.]+)", 1, SyslogMessage)
+      | extend SourceIP = iff(isempty(SourceIP), "unknown", SourceIP)
+      | extend Account = extract(@"(?:Failed password for(?: invalid user)?|Invalid user|for user) (\S+)", 1, SyslogMessage)
+      | project TimeGenerated, Computer, Account, SourceIP, Protocol = "SSH";
+  union isfuzzy=true windowsFailures, linuxFailures
+  | summarize FailureCount = count(),
+              Accounts = make_set(Account, 20),
+              Protocols = make_set(Protocol, 5),
+              StartTime = min(TimeGenerated),
+              EndTime = max(TimeGenerated)
+              by Computer, SourceIP
+  | where FailureCount >= threshold
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Computer
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIP
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+version: 1.0.0
+kind: Scheduled

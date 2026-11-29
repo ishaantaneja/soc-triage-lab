@@ -1,0 +1,111 @@
+// Identity and authentication triage hunts for the SOC triage lab.
+// Paste one block at a time into Microsoft Sentinel.
+// Tables: SecurityEvent (Windows Security via AMA), Syslog (Linux auth),
+//         SigninLogs (Entra ID diagnostic settings).
+// Each block is a standalone query.
+
+// ---------------------------------------------------------------------------
+// 1. Windows failed logons (Event ID 4625)
+// Returns: time, host, account, source IP, logon type, failure information.
+// ---------------------------------------------------------------------------
+SecurityEvent
+| where TimeGenerated > ago(24h)
+| where EventID == 4625
+| project TimeGenerated, Computer, TargetUserName, TargetDomainName, IpAddress, LogonType,
+          Status, SubStatus, FailureReason, ProcessName, Activity
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 2. Windows failures correlated into a possible brute force (T1110.001)
+// ---------------------------------------------------------------------------
+SecurityEvent
+| where TimeGenerated > ago(24h)
+| where EventID == 4625
+| extend SourceIP = iff(isempty(IpAddress), "unknown", IpAddress)
+| summarize FailureCount = count(),
+            Accounts = make_set(TargetUserName, 20),
+            LogonTypes = make_set(LogonType, 10),
+            StartTime = min(TimeGenerated),
+            EndTime = max(TimeGenerated)
+            by Computer, SourceIP
+| where FailureCount >= 8
+| order by FailureCount desc
+
+// ---------------------------------------------------------------------------
+// 3. Successful Windows logon shortly after failures from the same source
+// ---------------------------------------------------------------------------
+let fail = SecurityEvent
+    | where TimeGenerated > ago(24h)
+    | where EventID == 4625
+    | extend SourceIP = iff(isempty(IpAddress), "unknown", IpAddress)
+    | project FailTime = TimeGenerated, Computer, TargetUserName, SourceIP;
+let success = SecurityEvent
+    | where TimeGenerated > ago(24h)
+    | where EventID == 4624
+    | extend SourceIP = iff(isempty(IpAddress), "unknown", IpAddress)
+    | project SuccessTime = TimeGenerated, Computer, TargetUserName, SourceIP, LogonType;
+fail
+| join kind=inner success on Computer, TargetUserName, SourceIP
+| where SuccessTime between (FailTime .. (FailTime + 30m))
+| summarize FailuresBeforeSuccess = count(), FirstFail = min(FailTime), SuccessTime = min(SuccessTime)
+            by Computer, TargetUserName, SourceIP, LogonType
+| order by SuccessTime desc
+
+// ---------------------------------------------------------------------------
+// 4. Linux SSH failures from Syslog (auth / sshd)
+// ---------------------------------------------------------------------------
+Syslog
+| where TimeGenerated > ago(24h)
+| where ProcessName == "sshd"
+    or Facility in ("auth", "authpriv")
+| where SyslogMessage has "Failed password"
+    or SyslogMessage has "Invalid user"
+    or SyslogMessage has "authentication failure"
+    or SyslogMessage has "Failed publickey"
+| extend SourceIP = extract(@"from ([0-9a-fA-F:.]+)", 1, SyslogMessage),
+         Account = extract(@"(?:Failed password for(?: invalid user)?|Invalid user|for user) (\S+)", 1, SyslogMessage)
+| project TimeGenerated, Computer, ProcessName, Account, SourceIP, SeverityLevel, SyslogMessage
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 5. Entra ID sign-ins: failures and unusual context (T1078 / T1078.004)
+// ResultType == 0 is success. Non-zero is failure (for example 50126, 50053, 53003).
+// ---------------------------------------------------------------------------
+SigninLogs
+| where TimeGenerated > ago(24h)
+| extend Country = tostring(LocationDetails.countryOrRegion),
+         City = tostring(LocationDetails.city),
+         ErrorCode = tostring(Status.errorCode),
+         FailureReason = tostring(Status.failureReason)
+| project TimeGenerated, UserPrincipalName, UserId, AppDisplayName, ClientAppUsed, IPAddress,
+          Country, City, ResultType, ResultDescription, ErrorCode, FailureReason,
+          ConditionalAccessStatus, AuthenticationRequirement,
+          RiskLevelDuringSignIn, RiskState, IsInteractive
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 6. Consecutive successful Entra ID sign-ins from different countries
+//    in a short window (geographically improbable / "impossible travel").
+// ---------------------------------------------------------------------------
+SigninLogs
+| where TimeGenerated > ago(2d)
+| where ResultType == 0
+| where isnotempty(UserPrincipalName)
+| extend Country = tostring(LocationDetails.countryOrRegion),
+         City = tostring(LocationDetails.city)
+| where isnotempty(Country)
+| project TimeGenerated, UserPrincipalName, UserId, IPAddress, Country, City, AppDisplayName, ClientAppUsed
+| sort by UserPrincipalName asc, TimeGenerated asc
+| serialize
+| extend PreviousUser = prev(UserPrincipalName),
+         PreviousTime = prev(TimeGenerated),
+         PreviousCountry = prev(Country),
+         PreviousIP = prev(IPAddress)
+| where UserPrincipalName == PreviousUser
+    and Country != PreviousCountry
+    and isnotempty(PreviousCountry)
+| extend HoursBetween = datetime_diff("hour", TimeGenerated, PreviousTime)
+| where HoursBetween >= 0 and HoursBetween < 2
+| project TimeGenerated, UserPrincipalName, UserId, IPAddress, Country, City, AppDisplayName, ClientAppUsed,
+          PreviousTime, PreviousCountry, PreviousIP, HoursBetween
+| order by TimeGenerated desc

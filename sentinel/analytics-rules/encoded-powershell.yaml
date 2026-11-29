@@ -1,0 +1,62 @@
+id: 2f8d0e47-1c59-4a6b-b3d1-5e7a9c0f2b14
+name: Lab - Encoded PowerShell command line
+description: |
+  Detects Sysmon process-creation events (Event ID 1) where PowerShell is launched with an EncodedCommand-style switch or FromBase64String, mapped to T1059.001. Sysmon Operational is collected into the WindowsEvent table by Azure Monitor Agent and a DCR.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: MicrosoftWindowsEventLogs
+    dataTypes:
+      - WindowsEvent
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Execution
+  - DefenseEvasion
+relevantTechniques:
+  - T1059
+  - T1059.001
+  - T1027
+query: |
+  WindowsEvent
+  | where Channel == "Microsoft-Windows-Sysmon/Operational"
+  | where EventID == 1
+  | extend Image = tostring(EventData.Image),
+           CommandLine = tostring(EventData.CommandLine),
+           UserName = tostring(EventData.User),
+           ParentImage = tostring(EventData.ParentImage),
+           Hashes = tostring(EventData.Hashes),
+           ProcessId = tostring(EventData.ProcessId)
+  | where Image has_any ("powershell.exe", "pwsh.exe")
+      or CommandLine has_any ("powershell.exe", "pwsh.exe", "powershell ", "pwsh ")
+  | where CommandLine matches regex @"(?i)(?:^|[\s/])-(?:e|en|enc|enco|encodedcommand)\b"
+      or CommandLine has "FromBase64String"
+  | project TimeGenerated, Computer, UserName, Image, CommandLine, ParentImage, Hashes, ProcessId
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Computer
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserName
+  - entityType: Process
+    fieldMappings:
+      - identifier: CommandLine
+        columnName: CommandLine
+      - identifier: ProcessId
+        columnName: ProcessId
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+version: 1.0.0
+kind: Scheduled

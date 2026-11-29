@@ -1,0 +1,86 @@
+// Endpoint triage hunts for the SOC triage lab.
+// Paste one block at a time into Microsoft Sentinel. Primary table: WindowsEvent
+// (Sysmon collected with AMA + DCR). An Event-table variant is at the bottom.
+// Each block is a standalone query.
+
+// ---------------------------------------------------------------------------
+// 1. Recent Sysmon process creations (WindowsEvent via AMA)
+// Returns: time, host, user, image, command line, parent, hashes, process id.
+// ---------------------------------------------------------------------------
+WindowsEvent
+| where TimeGenerated > ago(24h)
+| where Channel == "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| extend Image = tostring(EventData.Image),
+         CommandLine = tostring(EventData.CommandLine),
+         UserName = tostring(EventData.User),
+         ParentImage = tostring(EventData.ParentImage),
+         Hashes = tostring(EventData.Hashes),
+         ProcessId = tostring(EventData.ProcessId),
+         ParentProcessId = tostring(EventData.ParentProcessId)
+| project TimeGenerated, Computer, UserName, Image, CommandLine, ParentImage, Hashes, ProcessId, ParentProcessId
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 2. Encoded or obfuscated PowerShell (T1059.001)
+// ---------------------------------------------------------------------------
+WindowsEvent
+| where TimeGenerated > ago(24h)
+| where Channel == "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| extend Image = tostring(EventData.Image),
+         CommandLine = tostring(EventData.CommandLine),
+         UserName = tostring(EventData.User),
+         ParentImage = tostring(EventData.ParentImage),
+         Hashes = tostring(EventData.Hashes)
+| where Image has_any ("powershell.exe", "pwsh.exe")
+    or CommandLine has_any ("powershell.exe", "pwsh.exe", "powershell ", "pwsh ")
+| where CommandLine matches regex @"(?i)(?:^|[\s/])-(?:e|en|enc|enco|encodedcommand)\b"
+    or CommandLine has "FromBase64String"
+| project TimeGenerated, Computer, UserName, Image, CommandLine, ParentImage, Hashes
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 3. Registry Run / RunOnce persistence (T1547.001), Sysmon Event ID 13
+// ---------------------------------------------------------------------------
+WindowsEvent
+| where TimeGenerated > ago(7d)
+| where Channel == "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 13
+| extend TargetObject = tostring(EventData.TargetObject),
+         Details = tostring(EventData.Details),
+         Image = tostring(EventData.Image),
+         UserName = tostring(EventData.User)
+| where TargetObject has @"\CurrentVersion\Run"
+    or TargetObject has @"\CurrentVersion\RunOnce"
+| project TimeGenerated, Computer, UserName, Image, TargetObject, Details
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 4. Sysmon network connections from scripting / LOLBin hosts (Event ID 3)
+// Useful when scoping endpoint alerts or a phishing click that led to a download.
+// ---------------------------------------------------------------------------
+WindowsEvent
+| where TimeGenerated > ago(24h)
+| where Channel == "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 3
+| extend Image = tostring(EventData.Image),
+         UserName = tostring(EventData.User),
+         DestinationIp = tostring(EventData.DestinationIp),
+         DestinationPort = tostring(EventData.DestinationPort),
+         DestinationHostname = tostring(EventData.DestinationHostname),
+         Protocol = tostring(EventData.Protocol)
+| where Image has_any ("powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "curl.exe")
+| project TimeGenerated, Computer, UserName, Image, DestinationIp, DestinationPort, DestinationHostname, Protocol
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------
+// 5. Legacy Event-table variant of process creation (if Sysmon was collected
+//    into Event instead of WindowsEvent).
+// ---------------------------------------------------------------------------
+Event
+| where TimeGenerated > ago(24h)
+| where EventLog == "Microsoft-Windows-Sysmon/Operational"
+| where EventID == 1
+| project TimeGenerated, Computer, EventID, EventData, RenderedDescription, ParameterXml
+| order by TimeGenerated desc

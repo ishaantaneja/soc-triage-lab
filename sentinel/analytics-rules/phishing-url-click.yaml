@@ -1,0 +1,57 @@
+id: 6d2a9f10-5c48-4b7e-9d13-0e8f7a4c1b25
+name: Lab - Phishing or malicious URL click
+description: |
+  Detects URL clicks recorded in UrlClickEvents (Microsoft Defender for Office 365 / Defender XDR tables in Sentinel) that carry a Phish or Malware threat type or were blocked. Mapped to T1566.002 and T1204.001. Enable this rule only after the Defender XDR connector is sending UrlClickEvents.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - UrlClickEvents
+      - EmailEvents
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Execution
+relevantTechniques:
+  - T1566
+  - T1566.002
+  - T1204
+  - T1204.001
+query: |
+  UrlClickEvents
+  | where ThreatTypes has_any ("Phish", "Malware")
+      or ActionType in ("ClickBlocked", "UrlError")
+  | extend Name = tostring(split(AccountUpn, "@")[0]),
+           UPNSuffix = tostring(split(AccountUpn, "@")[1])
+  | project TimeGenerated, AccountUpn, Name, UPNSuffix, Url, ActionType, ThreatTypes,
+            NetworkMessageId, IPAddress, Workload
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: Name
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: Url
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+version: 1.0.0
+kind: Scheduled

@@ -1,0 +1,51 @@
+id: 4b6c8e1a-3d20-49f5-a7e2-8c1d0b5f6a39
+name: Lab - Registry Run key persistence
+description: |
+  Detects Sysmon registry value-set events (Event ID 13) that write to CurrentVersion\\Run or CurrentVersion\\RunOnce, mapped to T1547.001. Sysmon Operational is collected into the WindowsEvent table by Azure Monitor Agent and a DCR.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: MicrosoftWindowsEventLogs
+    dataTypes:
+      - WindowsEvent
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1547
+  - T1547.001
+query: |
+  WindowsEvent
+  | where Channel == "Microsoft-Windows-Sysmon/Operational"
+  | where EventID == 13
+  | extend TargetObject = tostring(EventData.TargetObject),
+           Details = tostring(EventData.Details),
+           Image = tostring(EventData.Image),
+           UserName = tostring(EventData.User)
+  | where TargetObject has @"\CurrentVersion\Run"
+      or TargetObject has @"\CurrentVersion\RunOnce"
+  | project TimeGenerated, Computer, UserName, Image, TargetObject, Details
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Computer
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserName
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+version: 1.0.0
+kind: Scheduled
